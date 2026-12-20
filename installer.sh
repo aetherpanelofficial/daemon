@@ -1,9 +1,9 @@
-﻿
+
 #!/usr/bin/env bash
 #
 # AetherPanel Daemon Installer v3.0
 # Author: AetherPanel
-# Repository: https://github.com/aetherpanel/daemon
+# Repository: https://github.com/aetherpanelofficial/daemon
 # Process Manager: PM2
 # Default Directory: /etc/aetherpanel
 #
@@ -48,7 +48,7 @@ fi
 # ==========================================
 
 DEFAULT_DIR="/etc/aetherpanel"
-DEFAULT_REPO="https://github.com/aetherpanel/daemon"
+DEFAULT_REPO="https://github.com/aetherpanelofficial/daemon"
 DEFAULT_BRANCH="main"
 DEFAULT_PROCESS="aetherpanel-daemon"
 DEFAULT_PANEL="http://localhost:3000"
@@ -74,8 +74,14 @@ ask() {
 ask_secret() {
     local reply=""
 
+    if [[ -n "${NODE_TOKEN:-}" ]]; then
+        TOKEN="$NODE_TOKEN"
+        return
+    fi
+
     while [[ -z "$reply" ]]; do
-        read -rsp "$(echo -e "${CYAN}?${NC} Node authentication token: ")" reply || true
+        read -rsp "$(echo -e "${CYAN}?${NC} Node authentication token: ")" reply ||
+            die "No token was entered. Set NODE_TOKEN or rerun the installer interactively."
         echo
 
         [[ -n "$reply" ]] || warn "Token cannot be empty."
@@ -135,6 +141,16 @@ ask "Panel URL" "$DEFAULT_PANEL" PANEL_URL
 ask "Node ID" "$DEFAULT_NODE" NODE_ID
 ask "Daemon port" "$DEFAULT_PORT" PORT
 ask "Bind host" "$DEFAULT_BIND" BIND_HOST
+ask "Bot runtime mode (auto, docker, process)" "auto" BOT_PREFERRED_RUNTIME
+
+if command -v docker >/dev/null 2>&1; then
+    INSTALL_DOCKER="no"
+    info "Docker is already installed."
+elif ask_yn "Install Docker for isolated multi-language bot runtimes?"; then
+    INSTALL_DOCKER="yes"
+else
+    INSTALL_DOCKER="no"
+fi
 
 ask_secret
 
@@ -166,6 +182,11 @@ title "Validating Configuration"
 [[ "$BRANCH" =~ ^[a-zA-Z0-9._/-]+$ ]] ||
     die "Invalid Git branch."
 
+[[ "$BOT_PREFERRED_RUNTIME" == "auto" ||
+   "$BOT_PREFERRED_RUNTIME" == "docker" ||
+   "$BOT_PREFERRED_RUNTIME" == "process" ]] ||
+    die "Bot runtime mode must be auto, docker, or process."
+
 # ==========================================
 # CONFIRMATION
 # ==========================================
@@ -181,6 +202,8 @@ Panel URL       : $PANEL_URL
 Node ID         : $NODE_ID
 Port            : $PORT
 Bind Host       : $BIND_HOST
+Bot Runtime     : $BOT_PREFERRED_RUNTIME
+Docker          : $INSTALL_DOCKER
 Token           : ********
 EOF
 
@@ -304,6 +327,50 @@ install_packages
 log "System packages installed."
 
 # ==========================================
+# INSTALL / START DOCKER FOR BOT RUNTIMES
+# ==========================================
+
+title "Preparing Bot Runtime Support"
+
+if [[ "$INSTALL_DOCKER" == "yes" ]]; then
+    case "$PKG_MANAGER" in
+        apt)
+            apt-get install -y docker.io
+            ;;
+        dnf)
+            if ! dnf install -y moby-engine; then
+                dnf install -y docker
+            fi
+            ;;
+        yum)
+            if ! yum install -y moby-engine; then
+                yum install -y docker
+            fi
+            ;;
+        pacman)
+            pacman -S --noconfirm docker
+            ;;
+    esac
+fi
+
+DOCKER_STATUS="not installed"
+if command -v docker >/dev/null 2>&1; then
+    if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+        systemctl enable --now docker
+    fi
+
+    if docker version --format '{{.Server.Version}}' >/dev/null 2>&1; then
+        DOCKER_STATUS="ready"
+        log "Docker is ready for isolated bot runtimes."
+    else
+        DOCKER_STATUS="installed but not running"
+        warn "Docker is installed but unavailable. Start its service before using container-based bot runtimes."
+    fi
+else
+    warn "Docker is not installed. Bots can use Node.js/Python installed on the host; other runtimes need Docker or a manual runtime installation."
+fi
+
+# ==========================================
 # INSTALL NODE.JS 22 LTS
 # ==========================================
 
@@ -319,7 +386,7 @@ install_nodejs() {
         local version
         version="$(node -p 'process.versions.node.split(".")[0]')"
 
-        if (( version >= 20 )); then
+        if (( version >= 22 )); then
             log "Node.js $(node --version) already installed."
             return
         fi
@@ -376,8 +443,8 @@ install_nodejs() {
     local version
     version="$(node -p 'process.versions.node.split(".")[0]')"
 
-    (( version >= 20 )) ||
-        die "Node.js 20 or newer is required."
+    (( version >= 22 )) ||
+        die "Node.js 22 or newer is required."
 }
 
 install_nodejs
@@ -506,6 +573,7 @@ title "Creating Runtime Directories"
 
 mkdir -p "$INSTALL_DIR/servers"
 mkdir -p "$INSTALL_DIR/logs"
+mkdir -p "$INSTALL_DIR/bots"
 
 # ==========================================
 # GENERATE CONFIG.JSON
@@ -583,9 +651,10 @@ cd "$INSTALL_DIR"
 pm2 delete "$PROCESS_NAME" >/dev/null 2>&1 || true
 
 # Start daemon.
-pm2 start agent.js \
+BOT_PREFERRED_RUNTIME="$BOT_PREFERRED_RUNTIME" pm2 start agent.js \
     --name "$PROCESS_NAME" \
-    --time
+    --time \
+    --update-env
 
 # Save process list.
 pm2 save
@@ -617,17 +686,17 @@ title "Verifying Daemon Process"
 sleep 3
 
 STATUS="$(
-    pm2 jlist | node -e '
+    pm2 jlist | PROCESS_NAME="$PROCESS_NAME" node -e '
         let data = "";
         process.stdin.on("data", chunk => data += chunk);
         process.stdin.on("end", () => {
             const processes = JSON.parse(data);
-            const process = processes.find(
+            const target = processes.find(
                 p => p.name === process.env.PROCESS_NAME
             );
-            console.log(process?.pm2_env?.status || "not-found");
+            console.log(target?.pm2_env?.status || "not-found");
         });
-    ' PROCESS_NAME="$PROCESS_NAME"
+    '
 )"
 
 if [[ "$STATUS" != "online" ]]; then
@@ -675,6 +744,8 @@ Panel URL              : $PANEL_URL
 Node ID                : $NODE_ID
 Daemon Port            : $PORT
 Bind Host              : $BIND_HOST
+Bot Runtime            : $BOT_PREFERRED_RUNTIME
+Docker                 : $DOCKER_STATUS
 
 Process Manager        : PM2
 Process Name           : $PROCESS_NAME
