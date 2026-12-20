@@ -1,4 +1,4 @@
-﻿// ============================================================
+// ============================================================
 // AetherPanel - Remote Node Agent
 // ============================================================
 // Polls the panel for commands, executes them, and reports back.
@@ -34,6 +34,7 @@ const sanitize = require('sanitize-filename');
 const AdmZip = require('adm-zip');
 const yaml = require('js-yaml');
 const NBT = require('prismarine-nbt');
+const { runtimes: botRuntimes, normalize: normalizeBotRuntime, catalog: botRuntimeCatalog } = require('./runtimes');
 
 // ------------------------------------------------------------
 // Configuration
@@ -43,6 +44,9 @@ const SERVERS_ROOT = path.join(ROOT, 'servers');
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB — matches panel upload limit
 const LOG_DIR = path.join(ROOT, 'logs');
 const CONFIG_FILE = path.join(ROOT, 'config.json');
+const BOT_SERVERS_ROOT = path.join(ROOT, 'bots');
+const BOT_STATE_FILE = path.join(BOT_SERVERS_ROOT, 'state.json');
+const BOT_PREFERRED_RUNTIME = process.env.BOT_PREFERRED_RUNTIME || 'auto';
 
 let config = {
   panelUrl: process.env.PANEL_URL || 'http://localhost:3000',
@@ -56,13 +60,30 @@ let config = {
 
 if (fs.existsSync(CONFIG_FILE)) {
   try {
-    config = { ...config, ...JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')) };
+    const fileConfig = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+    config = { ...config, ...fileConfig };
   } catch (e) {
     console.error('[config] Failed to parse config.json:', e.message);
   }
 }
 
-if (!config.token) {
+// Environment variables take precedence over config.json.  The previous merge
+// allowed config.json to silently overwrite explicitly set environment values.
+if (process.env.PANEL_URL !== undefined) config.panelUrl = process.env.PANEL_URL;
+if (process.env.NODE_ID !== undefined) config.nodeId = Number(process.env.NODE_ID);
+if (process.env.NODE_TOKEN !== undefined) config.token = process.env.NODE_TOKEN;
+if (process.env.DAEMON_PORT !== undefined) config.port = Number(process.env.DAEMON_PORT);
+if (process.env.BIND_HOST !== undefined) config.bindHost = process.env.BIND_HOST;
+const positiveInterval = (value, fallback) => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+};
+config.nodeId = Number.isFinite(Number(config.nodeId)) ? Number(config.nodeId) : 1;
+config.port = positiveInterval(config.port, 8787);
+config.heartbeatIntervalMs = positiveInterval(config.heartbeatIntervalMs, 20000);
+config.commandPollIntervalMs = positiveInterval(config.commandPollIntervalMs, 1000);
+
+if (!config.token || config.token === 'your-node-token') {
   console.error('[config] FATAL: No node token configured. Set NODE_TOKEN or config.json token.');
   process.exit(1);
 }
@@ -88,6 +109,57 @@ const serverStartTimes = new Map(); // serverId -> ms timestamp
 const serverStopFlags = new Map(); // serverId -> boolean (true = user requested stop)
 const serverCpuHistory = new Map(); // serverId -> array of recent CPU samples for averaging
 const logWriteStreams = new Map(); // Reserved for compatibility; latest.log is owned by Minecraft.
+const botProcesses = new Map();
+const botStatsCache = new Map();
+
+fs.mkdirSync(BOT_SERVERS_ROOT, { recursive: true });
+let botState = { servers: {} };
+try {
+  if (fs.existsSync(BOT_STATE_FILE)) botState = JSON.parse(fs.readFileSync(BOT_STATE_FILE, 'utf8'));
+} catch (err) {
+  log('[bot] Failed to load bot state:', err.message);
+  botState = { servers: {} };
+}
+if (!botState.servers) botState.servers = {};
+
+function saveBotState() {
+  fs.writeFileSync(BOT_STATE_FILE, JSON.stringify(botState, null, 2));
+}
+
+function botServerDir(serverId) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(String(serverId))) throw new Error('Invalid bot server id');
+  const dir = path.join(BOT_SERVERS_ROOT, String(serverId));
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function parseCommandLine(command) {
+  const parts = [];
+  let current = '';
+  let quote = null;
+
+  for (const char of command) {
+    if (quote) {
+      if (char === quote) quote = null;
+      else current += char;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if (/\s/.test(char)) {
+      if (current) {
+        parts.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += char;
+  }
+  if (current) parts.push(current);
+  return parts;
+}
 
 // ------------------------------------------------------------
 // Panel API helpers
@@ -119,6 +191,9 @@ async function panelFetch(method, route, body = undefined, timeoutMs = 15000) {
 }
 
 async function sendHeartbeat() {
+  if (sendHeartbeat.running) return;
+  sendHeartbeat.running = true;
+  try {
   const cpu = os.cpus().length;
   const totalMem = Math.floor(os.totalmem() / (1024 * 1024));
   const freeMem = Math.floor(os.freemem() / (1024 * 1024));
@@ -136,6 +211,9 @@ async function sendHeartbeat() {
     log(`[heartbeat] failed (status ${r.status}):`, JSON.stringify(r.data).slice(0, 200));
   } else {
     log(`[heartbeat] ok`);
+  }
+  } finally {
+    sendHeartbeat.running = false;
   }
 }
 
@@ -195,6 +273,16 @@ setInterval(sampleCpuUsage, 2000).unref();
 let polling = false;
 let stopping = false;
 
+function withTimeout(promise, timeoutMs, label) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(timeoutMs / 60000)} minutes`)), timeoutMs);
+    })
+  ]).finally(() => clearTimeout(timer));
+}
+
 async function pollCommands() {
   if (polling || stopping) return;
   polling = true;
@@ -219,18 +307,27 @@ async function pollCommands() {
       ).catch(() => {});
     };
     try {
-      result = await executeCommand(cmd, reportProgress);
+      result = await withTimeout(executeCommand(cmd, reportProgress), 30 * 60 * 1000, `Command ${cmd.action}`);
     } catch (err) {
       log(`[command] #${cmd.id} FAILED:`, err.message);
       result = { ok: false, error: err.message };
     }
-    await panelFetch(
-      'POST',
-      `/api/nodes/${config.nodeId}/commands/${cmd.id}/result`,
-      { ok: result.ok, result: result.result || {}, error: result.error || null },
-      15000
-    );
-    log(`[command] #${cmd.id} reported ok=${result.ok}`);
+    let reported = false;
+    for (let attempt = 1; attempt <= 3 && !reported; attempt++) {
+      const report = await panelFetch(
+        'POST',
+        `/api/nodes/${config.nodeId}/commands/${cmd.id}/result`,
+        { ok: result.ok, result: result.result || {}, error: result.error || null },
+        15000
+      );
+      reported = report.status === 200;
+      if (!reported) {
+        log(`[command] #${cmd.id} result report attempt ${attempt}/3 failed (status ${report.status}); retrying`);
+        await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
+      }
+    }
+    if (!reported) log(`[command] #${cmd.id} result could not be reported after 3 attempts`);
+    else log(`[command] #${cmd.id} reported ok=${result.ok}`);
   } catch (err) {
     log(`[poll] error:`, err.message);
   } finally {
@@ -241,6 +338,152 @@ async function pollCommands() {
 // ------------------------------------------------------------
 // Command dispatch
 // ------------------------------------------------------------
+function botRuntimeExecutable(runtime) {
+  const names = runtime === 'python' ? ['python', 'python3'] : [botRuntimes[runtime].executable];
+  for (const name of names) {
+    for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+      const candidate = path.join(dir, process.platform === 'win32' ? `${name}.exe` : name);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+function botDockerAvailable() {
+  return new Promise(resolve => execFile('docker', ['version', '--format', '{{.Server.Version}}'], err => resolve(!err)));
+}
+
+function botDockerRunning(serverId) {
+  const name = `aether-bot-${serverId}`;
+  return new Promise(resolve => execFile('docker', ['inspect', '-f', '{{.State.Running}}', name], (err, stdout) => resolve(!err && stdout.trim() === 'true')));
+}
+
+function readBotDockerUsage(serverId) {
+  const name = `aether-bot-${serverId}`;
+  return new Promise((resolve, reject) => {
+    execFile('docker', ['stats', '--no-stream', '--format', '{{.CPUPerc}}|{{.MemUsage}}', name], { timeout: 10000 }, (err, stdout, stderr) => {
+      if (err) return reject(new Error(stderr || err.message));
+      const [cpuText, memoryText] = String(stdout || '').trim().split('|');
+      const memoryMatch = String(memoryText || '').match(/^([\d.]+)\s*(B|KiB|MiB|GiB|TiB)/i);
+      if (!memoryMatch) return reject(new Error('Docker returned an invalid memory usage value'));
+      const unitBytes = { B: 1, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3, TiB: 1024 ** 4 };
+      const unit = Object.keys(unitBytes).find(value => value.toLowerCase() === memoryMatch[2].toLowerCase());
+      const cpuPercent = Number.parseFloat(cpuText);
+      if (!unit || !Number.isFinite(cpuPercent)) return reject(new Error('Docker returned invalid bot usage metrics'));
+      const ramUsedMB = (Number(memoryMatch[1]) * unitBytes[unit]) / (1024 ** 2);
+      if (!Number.isFinite(ramUsedMB)) return reject(new Error('Docker returned invalid bot memory usage'));
+      resolve({
+        cpuPercent,
+        ramUsedMB
+      });
+    });
+  });
+}
+
+function botDockerImage(runtime, version) {
+  const spec = botRuntimes[runtime];
+  if (spec.image === 'mcr.microsoft.com/dotnet/sdk') return `${spec.image}:${version === 'latest' ? 'latest' : `${version}.0`}`;
+  return `${spec.image}:${version === 'latest' ? 'latest' : version}`;
+}
+
+async function cmdBotCreate(serverId, payload = {}) {
+  const runtime = normalizeBotRuntime(payload.language || payload.runtime);
+  if (!runtime || !botRuntimes[runtime]) throw new Error('Unsupported bot runtime');
+  const runtimeSpec = botRuntimes[runtime];
+  const version = String(payload.version || runtimeSpec.latest);
+  if (!runtimeSpec.versions.includes(version)) throw new Error('Unsupported bot runtime version');
+  const dir = botServerDir(serverId);
+  botState.servers[String(serverId)] = {
+    id: String(serverId),
+    language: runtime,
+    version,
+    startupCommand: String(payload.startupCommand || payload.startup_command || runtimeSpec.command),
+    status: 'stopped',
+    createdAt: new Date().toISOString()
+  };
+  saveBotState();
+  return { ok: true, result: { serverId: String(serverId), runtime, version } };
+}
+
+async function cmdBotStart(serverId) {
+  const id = String(serverId);
+  const spec = botState.servers[id];
+  if (!spec) throw new Error('Bot server not found');
+  if (botProcesses.has(id) || await botDockerRunning(id)) return { ok: true, result: { alreadyRunning: true } };
+
+  const dir = botServerDir(id);
+  const runtime = normalizeBotRuntime(spec.language);
+  const command = String(spec.startupCommand || botRuntimes[runtime].command);
+  const useDocker = BOT_PREFERRED_RUNTIME !== 'process' && await botDockerAvailable();
+
+  if (useDocker) {
+    const name = `aether-bot-${id}`.replace(/[^a-zA-Z0-9_.-]/g, '-');
+    await new Promise((resolve, reject) => {
+      execFile('docker', ['rm', '-f', name], () => {
+        execFile('docker', ['run', '-d', '--name', name, '--restart', 'no', '-v', `${dir}:/app`, '-w', '/app', botDockerImage(runtime, spec.version || 'latest'), 'sh', '-lc', command],
+          (err, stdout, stderr) => err ? reject(new Error(stderr || err.message)) : resolve(stdout.trim()));
+      });
+    });
+    spec.runtime = 'docker';
+  } else {
+    const executable = botRuntimeExecutable(runtime);
+    if (!executable) throw new Error(`${botRuntimes[runtime].label} runtime is not installed`);
+    const parts = parseCommandLine(command);
+    if (!parts.length) throw new Error('Bot startup command is empty');
+    if (['python', 'python3', 'node', 'dotnet'].includes(parts[0])) parts[0] = executable;
+    const logStream = fs.createWriteStream(path.join(dir, 'daemon.log'), { flags: 'a' });
+    const child = spawn(parts[0], parts.slice(1), { cwd: dir, env: { ...process.env, FORCE_COLOR: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
+    child.stdout.pipe(logStream, { end: false });
+    child.stderr.pipe(logStream, { end: false });
+    botProcesses.set(id, child);
+    child.on('exit', (code, signal) => {
+      botProcesses.delete(id);
+      if (botState.servers[id]) {
+        botState.servers[id].status = 'stopped';
+        saveBotState();
+      }
+      log(`[bot] ${id} exited code=${code} signal=${signal}`);
+    });
+    spec.runtime = 'process';
+  }
+  spec.status = 'running';
+  spec.startedAt = new Date().toISOString();
+  botStatsCache.delete(id);
+  saveBotState();
+  return { ok: true, result: { serverId: id, runtime: spec.runtime } };
+}
+
+async function cmdBotStop(serverId) {
+  const id = String(serverId);
+  const child = botProcesses.get(id);
+  if (child) {
+    child.kill('SIGTERM');
+    botProcesses.delete(id);
+  }
+  const name = `aether-bot-${id}`;
+  await new Promise(resolve => execFile('docker', ['rm', '-f', name], () => resolve()));
+  if (botState.servers[id]) {
+    botState.servers[id].status = 'stopped';
+    saveBotState();
+  }
+  botStatsCache.delete(id);
+  return { ok: true, result: { serverId: id } };
+}
+
+async function cmdBotRestart(serverId) {
+  await cmdBotStop(serverId);
+  return await cmdBotStart(serverId);
+}
+
+async function cmdBotDelete(serverId) {
+  await cmdBotStop(serverId);
+  delete botState.servers[String(serverId)];
+  botStatsCache.delete(String(serverId));
+  saveBotState();
+  fs.rmSync(botServerDir(serverId), { recursive: true, force: true });
+  return { ok: true, result: { serverId: String(serverId) } };
+}
+
 async function executeCommand(cmd, onProgress) {
   const { action, serverId, payload } = cmd;
   switch (action) {
@@ -289,6 +532,11 @@ async function executeCommand(cmd, onProgress) {
     case 'properties-reset':   return await cmdPropertiesReset(serverId, payload);
     case 'port-update':        return await cmdPortUpdate(serverId, payload);
     case 'allocation-sync':    return await cmdAllocationSync(serverId, payload);
+    case 'bot-create':         return await cmdBotCreate(serverId, payload);
+    case 'bot-start':          return await cmdBotStart(serverId);
+    case 'bot-stop':           return await cmdBotStop(serverId);
+    case 'bot-restart':        return await cmdBotRestart(serverId);
+    case 'bot-delete':         return await cmdBotDelete(serverId);
     default:
       throw new Error(`Unknown action: ${action}`);
   }
@@ -787,7 +1035,7 @@ async function cmdStart(serverId, payload) {
     let startupCmd = payload.startup_command || `java -Xms${xms}M -Xmx${ram}M -jar ${jar} nogui`;
     startupCmd = startupCmd.replace(/{xms}/g, xms).replace(/{ram}/g, ram).replace(/{jar}/g, jar);
     
-    const parts = startupCmd.match(/(?:[^\s"]+|"[^"]*")+/g) || [];
+    const parts = parseCommandLine(startupCmd);
     const args = parts.slice(1);
     
     // Spawn java directly (no shell). With shell:true Windows tracks the cmd.exe
@@ -838,11 +1086,6 @@ async function cmdStart(serverId, payload) {
 
   child.on('exit', (code, signal) => {
     log(`[start] server ${serverId} exited code=${code} signal=${signal}`);
-    
-    // Close the log stream
-    try {
-      logStream.end();
-    } catch {}
     
     serverProcesses.delete(serverId);
     serverStartTimes.delete(serverId);
@@ -2919,6 +3162,114 @@ app.get('/health', async (req, res) => {
   }
 });
 
+app.get('/bots/runtimes', auth, (req, res) => {
+  res.json({ runtimes: botRuntimeCatalog() });
+});
+
+app.put('/bots/:id', auth, async (req, res) => {
+  try {
+    const result = await cmdBotCreate(req.params.id, req.body || {});
+    res.json(result.result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/bots/:id/start', auth, async (req, res) => {
+  try { res.json(await cmdBotStart(req.params.id)); } catch (err) { res.status(400).json({ error: err.message }); }
+});
+
+app.post('/bots/:id/stop', auth, async (req, res) => {
+  try { res.json(await cmdBotStop(req.params.id)); } catch (err) { res.status(400).json({ error: err.message }); }
+});
+
+app.post('/bots/:id/restart', auth, async (req, res) => {
+  try { res.json(await cmdBotRestart(req.params.id)); } catch (err) { res.status(400).json({ error: err.message }); }
+});
+
+app.get('/bots/:id/status', auth, async (req, res) => {
+  const spec = botState.servers[String(req.params.id)];
+  if (!spec) return res.status(404).json({ error: 'Bot server not found' });
+  const running = botProcesses.has(String(req.params.id)) || await botDockerRunning(String(req.params.id));
+  const status = running ? 'running' : 'stopped';
+  if (spec.status !== status) {
+    spec.status = status;
+    saveBotState();
+  }
+  res.json({ id: String(req.params.id), status, runtime: spec.runtime || null, language: spec.language, version: spec.version });
+});
+
+app.get('/bots/:id/stats', auth, async (req, res) => {
+  try {
+    const id = String(req.params.id);
+    const spec = botState.servers[id];
+    if (!spec) return res.status(404).json({ error: 'Bot server not found' });
+    const cached = botStatsCache.get(id);
+    if (cached && Date.now() - cached.timestamp < 5000) return res.json(cached.data);
+
+    const dir = botServerDir(id);
+    const process = botProcesses.get(id);
+    let running = false;
+    let cpuPercent = 0;
+    let ramUsedMB = 0;
+    let metricsError = null;
+
+    if (process && !process.killed) {
+      running = true;
+      try {
+        const usage = await pidusage(process.pid);
+        cpuPercent = Number(usage.cpu);
+        ramUsedMB = Number(usage.memory) / (1024 * 1024);
+      } catch (err) {
+        cpuPercent = null;
+        ramUsedMB = null;
+        metricsError = err.message;
+      }
+    } else if (await botDockerRunning(id)) {
+      running = true;
+      try {
+        const usage = await readBotDockerUsage(id);
+        cpuPercent = usage.cpuPercent;
+        ramUsedMB = usage.ramUsedMB;
+      } catch (err) {
+        cpuPercent = null;
+        ramUsedMB = null;
+        metricsError = err.message;
+      }
+    }
+
+    const disk = await getDirSizeDetailed(dir);
+    const result = {
+      id,
+      status: running ? 'running' : 'stopped',
+      cpuPercent,
+      ramUsedMB,
+      diskUsedMB: disk.diskUsedMB,
+      metricsError,
+      timestamp: new Date().toISOString()
+    };
+    botStatsCache.set(id, { timestamp: Date.now(), data: result });
+    res.json(result);
+  } catch (err) {
+    log(`[bot-stats] ${req.params.id}: ${err.message}`);
+    res.status(500).json({ error: 'Could not read bot resource usage' });
+  }
+});
+
+app.get('/bots/:id/logs', auth, async (req, res) => {
+  const dir = botServerDir(req.params.id);
+  const file = path.join(dir, 'daemon.log');
+  let logs = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').slice(-200000) : '';
+  if (await botDockerRunning(req.params.id)) {
+    logs = await new Promise(resolve => execFile('docker', ['logs', '--tail', '2000', `aether-bot-${req.params.id}`], (err, stdout, stderr) => resolve(`${stdout || ''}${stderr || ''}`.slice(-200000))));
+  }
+  res.json({ logs });
+});
+
+app.delete('/bots/:id', auth, async (req, res) => {
+  try { res.json(await cmdBotDelete(req.params.id)); } catch (err) { res.status(400).json({ error: err.message }); }
+});
+
 app.get('/servers/:id/stats', auth, async (req, res) => {
   try {
     const r = await cmdStats(Number(req.params.id));
@@ -3340,6 +3691,18 @@ async function main() {
 
   // Call restoration before starting HTTP server
   await restoreRunningServers();
+  for (const [id, spec] of Object.entries(botState.servers)) {
+    if (spec.status === 'running') {
+      try {
+        await cmdBotStart(id);
+        log(`[init] Restored bot server ${id}`);
+      } catch (err) {
+        log(`[init] Failed to restore bot server ${id}: ${err.message}`);
+        spec.status = 'stopped';
+        saveBotState();
+      }
+    }
+  }
 
   // Start HTTP server
   http.createServer(app).listen(config.port, config.bindHost, () => {
@@ -3356,28 +3719,36 @@ async function main() {
   log(`[agent] started: nodeId=${config.nodeId} panel=${config.panelUrl}`);
 }
 
-process.on('SIGINT', async () => {
-  log('[agent] shutting down; servers will continue running in background');
+async function shutdown(signal) {
+  log(`[agent] ${signal} received; detaching managed processes`);
   stopping = true;
-  
-  // DO NOT STOP SERVERS - Just detach and let them keep running
-  // This allows servers to continue even if the agent crashes or is restarted
+
   for (const [id, child] of serverProcesses) {
     try {
-      // Detach child process from agent - let it continue independently
       child.unref();
-      log(`[agent] Detached server ${id} (PID ${child.pid}) - will continue running`);
+      log(`[agent] Detached server ${id} (PID ${child.pid})`);
     } catch (err) {
       log(`[agent] Error detaching server ${id}: ${err.message}`);
     }
   }
-  
-  // Clear server tracking map
   serverProcesses.clear();
-  
-  log('[agent] All servers detached and running in background. Exiting agent...');
+
+  for (const [id, child] of botProcesses) {
+    try {
+      child.unref();
+      log(`[agent] Detached bot ${id} (PID ${child.pid})`);
+    } catch (err) {
+      log(`[agent] Error detaching bot ${id}: ${err.message}`);
+    }
+  }
+  botProcesses.clear();
+
+  log('[agent] Managed processes detached. Exiting agent...');
   process.exit(0);
-});
+}
+
+process.once('SIGINT', () => shutdown('SIGINT'));
+process.once('SIGTERM', () => shutdown('SIGTERM'));
 
 main().catch(err => { log('[fatal]', err.message); process.exit(1); });
 
