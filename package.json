@@ -1,7 +1,7 @@
-﻿{
+{
   "name": "aetherpanel-daemon",
   "version": "1.0.0",
-  "description": "Minecraft Panel - Remote Node Agent. Polls the panel for commands, executes them, and reports back.",
+  "description": "AetherPanel remote node agent for Minecraft and bot hosting.",
   "main": "agent.js",
   "author": "",
   "license": "MIT",
