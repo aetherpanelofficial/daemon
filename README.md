@@ -1,251 +1,98 @@
 # 🟠 AetherPanel Daemon
 
-### Remote Minecraft Node Agent
+**AetherPanel Daemon** is the remote node agent for **AetherPanel**. It runs on each hosting node, manages Minecraft servers and bot workloads, receives commands from the panel, and reports node health and command results.
 
-**The infrastructure-side daemon powering AetherPanel node management, server operations, and real-time communication.**
-
-<div align="center">
-
-![Version](https://img.shields.io/badge/version-1.0.1-orange?style=for-the-badge)
-![License](https://img.shields.io/badge/license-Proprietary-red?style=for-the-badge)
-![Runtime](https://img.shields.io/badge/Node.js-Required-339933?style=for-the-badge&logo=node.js&logoColor=white)
-![Component](https://img.shields.io/badge/component-Remote%20Node-black?style=for-the-badge)
-![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-blue?style=for-the-badge)
-
-</div>
+> **Version:** `1.0.1`  
+> **Author:** AetherPanel  
+> **Component:** Remote Minecraft Node Daemon
 
 ---
 
-## 📖 About
-
-**AetherPanel Daemon** is the remote node agent developed for **AetherPanel**, a centralized Minecraft server management platform by AetherPanel Labs.
-
-The daemon operates directly on Minecraft hosting nodes, handling communication between the central panel and the underlying server infrastructure.
-
-It receives authenticated management commands, performs supported operations locally, monitors system resources, manages Minecraft server processes, and reports node health and command execution results back to the panel.
-
-Designed as an infrastructure component of AetherPanel, the daemon provides the execution layer required for remote server management.
-
-### Project Information
-
-| Property | Details |
-|---|---|
-| Project | AetherPanel Daemon |
-| Developer | AetherPanel Labs |
-| Version | `v1.0.1` |
-| Component | Remote Node Agent |
-| Runtime | Node.js |
-| Architecture | Panel ↔ Node |
-| Supported Platforms | Linux / Windows |
-| License | Proprietary |
-
 ## ✨ Features
 
-### 🌐 Panel Communication
-- Authenticated panel-to-node communication.
-- Automated node heartbeat reporting.
-- Command polling and execution.
-- Command result reporting.
-- Long-running operation progress updates.
-- Node identification and authentication.
+- **Panel-to-node communication** using authenticated API requests.
+- **Node heartbeat reporting**, including operating system, CPU count, memory, disk space, uptime, and Node.js version.
+- **Minecraft server lifecycle management:** create, start, stop, restart, reinstall, and delete.
+- **Bot hosting:** create, start, stop, restart, and delete bot servers using Node.js, Python, C#, Bun, Dart, or Rust runtimes.
+- **Multiple server software options** supported by the daemon's downloader, including Vanilla, Paper, Purpur, Velocity, Waterfall, Fabric, Quilt, Forge, BungeeCord, and Mohist.
+- **Live server statistics** such as CPU usage, memory use, disk use, player count, uptime, and status.
+- **Console and log support**, including command execution and reading `logs/latest.log`.
+- **Player management** for supported actions such as OP/de-OP, whitelist, kick, ban, and pardon.
+- **Plugin management** and file operations through the panel command system.
+- **World and backup operations**, including world management, backup creation/deletion, and backup restoration.
+- **Server configuration support**, including reading, saving, and resetting server properties.
+- **File management** for listing, reading, writing, uploading, downloading, renaming, zipping, and extracting files.
+- **Progress reporting** for supported long-running commands.
+- **Path validation** to help prevent file operations from escaping a server's directory.
+- **Download URL checks** designed to block private/internal network addresses.
+- **Persistent daemon logs** written to `logs/agent.log`.
 
-### 📡 Node Monitoring
-- Operating system detection.
-- CPU core information.
-- Memory usage and availability.
-- Disk capacity and usage.
-- System uptime.
-- Node.js runtime information.
-- Server resource statistics.
+Feature availability depends on the command and server software supported by the installed panel and daemon versions.
 
-### 🎮 Minecraft Server Management
-- Server creation.
-- Server startup and shutdown.
-- Server restart.
-- Server reinstallation.
-- Server deletion.
-- Server process tracking.
-- Server directory management.
+---
 
-### 📦 Supported Server Software
+## 🧰 Requirements
 
-The daemon's downloader includes support definitions for:
+- Linux with a supported package manager for the automated installer.
+- Node.js 22+, npm, Python 3, and PM2 (installed by `installer.sh`).
+- Docker is recommended for isolated multi-language bot runtimes; without it, only runtimes installed directly on the host are available.
+- Network access from the daemon to the AetherPanel API.
+- Java installed for Java Edition servers.
+- Required operating-system tools for node monitoring and process detection. On Linux, the daemon uses tools such as `df` and `ss`; Windows uses Windows-specific commands.
+- A valid node ID and node authentication token issued/configured for your panel.
 
-- Vanilla
-- Paper
-- Purpur
-- Velocity
-- Waterfall
-- Fabric
-- Quilt
-- Forge
-- BungeeCord
-- Mohist
+---
 
-Availability depends on the implemented downloader and upstream software APIs.
+## 📦 Installation
 
-### 📟 Console & Logs
-- Live console communication.
-- Server command execution.
-- Minecraft log retrieval.
-- `logs/latest.log` reading.
-- Daemon activity logging.
-- Error and operation tracking.
-
-### 👥 Player Management
-Supported player-management operations include:
-
-- OP and de-OP.
-- Whitelist management.
-- Player kicking.
-- Player banning.
-- Player pardoning.
-
-### 🔌 Plugin Management
-- Plugin-related management commands.
-- Plugin file operations.
-- Server-side plugin handling.
-
-### 📁 File Management
-- Directory listing.
-- File reading and writing.
-- File uploads and downloads.
-- File renaming.
-- Archive creation.
-- Archive extraction.
-- Server directory management.
-
-### 🌍 World & Backup Management
-- World management operations.
-- Backup creation.
-- Backup deletion.
-- Backup restoration.
-
-### ⚙️ Configuration Management
-- Reading server properties.
-- Updating server configuration.
-- Resetting supported configuration values.
-- Persistent daemon configuration.
-
-### 🔒 Security Components
-- Node authentication tokens.
-- Server-directory path validation.
-- Download URL validation.
-- Private/internal network address restrictions for supported downloads.
-- Controlled command handling.
-
-### 📝 Logging & Diagnostics
-- Persistent daemon logs.
-- Error tracking.
-- Command execution reporting.
-- Node activity monitoring.
-
-*Individual capabilities depend on the installed panel version, daemon implementation, and selected server software.*
-
-## 🧰 Technology Requirements
-
-| Component | Requirement |
-|---|---|
-| Runtime | Node.js |
-| Package Manager | npm |
-| Operating System | Linux / Windows |
-| Minecraft Runtime | Java for Java Edition |
-| Communication | HTTP / HTTPS |
-| Authentication | Node ID + Authentication Token |
-| Monitoring | Operating-system utilities |
-| Storage | Local node storage |
-
-### Operating System Utilities
-
-On Linux, the daemon uses system utilities such as:
-
-- `df`
-- `ss`
-
-Windows environments use corresponding Windows-specific commands.
-
-## 📋 Prerequisites
-
-Before installing the daemon, ensure that:
-
-- Node.js is installed.
-- npm is available.
-- The AetherPanel application is accessible.
-- A node has been registered in the panel.
-- A valid node authentication token is available.
-- Required network connectivity is configured.
-- Java is installed for Minecraft Java Edition servers.
-
-## 🚀 Installation
-
-### 1. Obtain the Daemon Files
-
-Clone your authorized AetherPanel Daemon repository or upload the project files to your node host.
+Run the daemon installer as root on the Linux node host:
 
 ```bash
-git clone YOUR_REPOSITORY_URL
-cd YOUR_PROJECT_DIRECTORY
+curl -fsSL https://raw.githubusercontent.com/aetherpanelofficial/daemon/main/installer.sh -o installer.sh
+sudo bash installer.sh
 ```
 
-Replace the example values with your actual repository URL and directory.
+The installer configures the panel URL, node ID/token, daemon port, PM2 process, and runtime directories. It installs Node.js 22+, Python, and PM2. Docker installation is offered for isolated bot runtimes; if Docker is skipped, only runtimes installed directly on the host can run bots. The default installation directory is `/etc/aetherpanel`.
 
-### 2. Install Dependencies
+The installer creates `servers/`, `logs/`, and `bots/`; these are runtime data and should not be committed to GitHub. `config.json` contains the node token and is also excluded from Git.
 
-Navigate to the daemon directory and install the dependencies:
-
-```bash
-npm install
-```
-
-### 3. Configure the Daemon
-
-Configure the panel connection, node identity, authentication token, and listening port.
-
-### 4. Start the Daemon
-
-Use the start script defined in `package.json`, or the appropriate Node.js entry point included in your release.
-
-```bash
-npm start
-```
-
-The actual startup command depends on the scripts and entry-point files included in your repository.
+---
 
 ## ⚙️ Configuration
 
-AetherPanel Daemon supports environment-based configuration and a local `config.json` file.
+The daemon supports environment variables and a `config.json` file in the daemon's root directory.
 
-### Environment Variables
+### Environment variables
 
 | Variable | Default | Description |
 |---|---|---|
-| `PANEL_URL` | `http://localhost:3000` | AetherPanel API base URL |
-| `NODE_ID` | `1` | Registered panel node ID |
-| `NODE_TOKEN` | Empty | Node authentication token |
-| `DAEMON_PORT` | `8787` | Daemon HTTP service port |
-| `BIND_HOST` | `0.0.0.0` | Daemon bind address |
+| `PANEL_URL` | `http://localhost:3000` | Base URL of the AetherPanel API. Set this to the reachable panel URL. |
+| `NODE_ID` | `1` | Numeric node ID registered in the panel. |
+| `NODE_TOKEN` | Empty | Authentication token for the node. Required; the daemon exits if no token is configured. |
+| `DAEMON_PORT` | `8787` | Port used by the daemon's HTTP service. |
+| `BIND_HOST` | `0.0.0.0` | Address on which the daemon HTTP service binds. |
 
-### Example Configuration
+Example Linux session:
 
 ```bash
 export PANEL_URL="https://panel.example.com"
 export NODE_ID="1"
-export NODE_TOKEN="YOUR_NODE_AUTH_TOKEN"
+export NODE_TOKEN="REPLACE_WITH_YOUR_NODE_TOKEN"
 export DAEMON_PORT="8787"
 export BIND_HOST="0.0.0.0"
 ```
 
-**Important:** A valid `NODE_TOKEN` is required. The daemon exits if authentication credentials are not configured.
+Then start the daemon using your configured entry point.
 
-### Configuration File
+### `config.json`
 
-Alternatively, create `config.json` in the daemon's root directory:
+Create `config.json` in the daemon root if you prefer file-based configuration:
 
 ```json
 {
   "panelUrl": "https://panel.example.com",
   "nodeId": 1,
-  "token": "YOUR_NODE_AUTH_TOKEN",
+  "token": "REPLACE_WITH_YOUR_NODE_TOKEN",
   "port": 8787,
   "bindHost": "0.0.0.0",
   "heartbeatIntervalMs": 20000,
@@ -253,201 +100,120 @@ Alternatively, create `config.json` in the daemon's root directory:
 }
 ```
 
-The daemon loads the configuration file and merges its values with the default configuration.
+Replace the example URL, node ID, and token with your actual configuration. The daemon loads `config.json` and merges it with its defaults. Keep the token private and do not commit real credentials to GitHub.
 
-Never publish actual authentication tokens or private configuration files.
+---
 
-## 📁 Directory Structure
+## 📁 Runtime directories and files
 
-The daemon uses the following runtime directory structure:
+The daemon creates or uses the following paths relative to its application directory:
 
 ```text
 daemon/
-│
-├── config.json
-│
+├── config.json          # Optional local configuration
 ├── servers/
-│   ├── server-1/
-│   ├── server-2/
-│   └── server-3/
-│
+│   └── <server-id>/     # Minecraft server files for each server
 ├── logs/
-│   └── agent.log
-│
+│   └── agent.log        # Daemon activity log
+├── bots/
+│   ├── state.json       # Bot server metadata
+│   └── <server-id>/     # Bot files and daemon.log
 └── ...
 ```
 
-### Runtime Files
+- `servers/<server-id>/` contains the files for a managed server.
+- `bots/<server-id>/` contains bot files and process logs; Docker-backed bots run in containers with this directory mounted at `/app`.
+- `bots/state.json` stores daemon bot metadata.
+- `servers/<server-id>/logs/latest.log` is owned by the Minecraft server's logging system; the daemon reads it rather than writing console output into it.
+- `logs/agent.log` stores daemon activity and error messages.
+- `bots/`, `servers/`, and `logs/` are runtime data; `.gitignore` excludes them from source control.
+- Internal files such as `.ram_mb`, `.disk_mb`, `.server.pid`, and `.server.starttime` may be used for resource accounting and process tracking.
 
-| Path | Purpose |
-|---|---|
-| `config.json` | Local daemon configuration |
-| `servers/` | Managed Minecraft server directories |
-| `logs/agent.log` | Daemon activity and error logs |
-| `.ram_mb` | Internal memory accounting |
-| `.disk_mb` | Internal disk accounting |
-| `.server.pid` | Server process tracking |
-| `.server.starttime` | Server startup tracking |
+Do not manually edit or delete runtime files while a server is running unless you understand the consequences.
 
-Some internal files are generated dynamically and should not be manually modified while managed servers are running.
+---
 
-## 🔌 How It Works
+## 🔌 How it works
 
-AetherPanel Daemon operates as the execution component of the panel's remote-node architecture.
+1. The daemon connects to the panel using the configured panel URL and node token.
+2. It periodically sends a heartbeat containing node health and system information.
+3. It polls the panel for pending commands for its configured node.
+4. It executes supported commands on the node.
+5. It reports command results and progress to the panel.
+6. It serves node-side HTTP endpoints used by the panel.
 
-```text
-                AETHERPANEL
-              Central Web Panel
-                      |
-                      |
-                Panel Backend
-                      |
-               Authenticated API
-                      |
-                      ▼
-             AETHERPANEL DAEMON
-                 Remote Node
-                      |
-          +-----------+-----------+
-          |           |           |
-          ▼           ▼           ▼
-       Server 1    Server 2    Server 3
-          |           |           |
-          ▼           ▼           ▼
-       Console     Files       Monitoring
-```
+The panel and daemon must be configured with matching node IDs and credentials. The panel API routes and authentication format must also match the daemon version.
 
-### Communication Lifecycle
+---
 
-1. The daemon initializes using its configured credentials.
-2. It establishes communication with the configured AetherPanel instance.
-3. It periodically reports node health and system information.
-4. It polls the panel for pending commands.
-5. It executes supported operations locally.
-6. It reports command results and progress.
-7. It provides supported node-side HTTP services.
+## 🔐 Security recommendations
 
-The panel and daemon must use matching node IDs, authentication credentials, API routes, and compatible protocol versions.
+- **Never publish your real `NODE_TOKEN` or `config.json` credentials.**
+- Use HTTPS for panel communication when the daemon connects across an untrusted network.
+- Restrict access to the daemon's HTTP port with a firewall; do not expose it publicly unless your architecture requires it and access is properly secured.
+- Use a dedicated, low-privilege operating-system account where possible instead of running the daemon as root/Administrator.
+- Keep Node.js and project dependencies updated.
+- Back up server worlds and important configuration before reinstalling, deleting, or restoring a server.
+- Review file permissions for the daemon directory and all managed server directories.
+- Do not run untrusted code or install unknown plugins on production nodes.
 
-## 🔐 Security Recommendations
-
-Before deploying AetherPanel Daemon on a production node:
-
-- [ ] Never expose `NODE_TOKEN` or private configuration files.
-- [ ] Use HTTPS for communication across untrusted networks.
-- [ ] Restrict daemon HTTP ports using firewall rules.
-- [ ] Use a dedicated low-privilege operating-system account where possible.
-- [ ] Keep Node.js and npm dependencies updated.
-- [ ] Protect server directories and configuration files.
-- [ ] Back up important server worlds and data.
-- [ ] Review permissions for managed directories.
-- [ ] Restrict access to node-management endpoints.
-- [ ] Avoid installing untrusted server plugins.
-- [ ] Review daemon logs for unexpected activity.
-
-**Security notice:** Never expose an unauthenticated daemon management endpoint to the public internet.
+---
 
 ## 🧪 Troubleshooting
 
 ### Daemon exits because no token is configured
 
-- Verify that `NODE_TOKEN` is configured.
-- Alternatively, configure the `token` property in `config.json`.
-- Restart the daemon after changing credentials.
+Set `NODE_TOKEN` or provide the `token` property in `config.json`. Restart the daemon after updating the configuration.
 
 ### Panel connection or heartbeat fails
 
-- Verify `PANEL_URL`.
-- Confirm that the panel is online.
-- Verify the registered `NODE_ID`.
-- Check the authentication token.
-- Review network connectivity, DNS, TLS, and firewall configuration.
-- Inspect `logs/agent.log`.
+- Verify `PANEL_URL` is correct and reachable from the node.
+- Confirm the panel is running and its API routes match this daemon version.
+- Check that `NODE_ID` exists in the panel and the token is correct.
+- Check DNS, TLS certificates, routing, and firewall rules.
+- Review `logs/agent.log` for details.
 
-### Minecraft server fails to start
+### Minecraft server will not start
 
-- Verify Java installation and `PATH`.
-- Confirm the selected server software downloaded correctly.
-- Review the server's `logs/latest.log`.
-- Check available disk space and memory.
-- Verify that the configured game port is available.
+- Verify Java is installed and available in `PATH` for Java Edition servers.
+- Check that the selected server software downloaded successfully.
+- Review the server's own `logs/latest.log`.
+- Ensure the configured game port is available and allowed by the host firewall.
 
-### CPU or process statistics are unavailable
+### CPU/process statistics are missing on Linux
 
-- Verify the required operating-system utilities.
-- Check operating-system permissions.
-- Review daemon logs for monitoring errors.
+Check that required system tools are installed and that the daemon's operating-system user has permission to inspect listening processes.
+
+---
 
 ## 🗺️ Roadmap
 
 Potential future improvements:
 
+- Documented service-manager installation for Linux and Windows.
+- More detailed health checks and node diagnostics.
 - Automated daemon update workflow.
-- Improved node diagnostics.
-- Expanded system health monitoring.
-- Linux and Windows service-manager integration.
-- Additional infrastructure metrics.
-- Enhanced node installation automation.
+- Expanded monitoring and operational metrics.
 
-*Roadmap items are potential improvements and are not guaranteed release commitments.*
+---
 
-## 🤝 Contributions & Support
+## 🤝 Contributing
 
-Bug reports, technical suggestions, and improvement requests should include:
+Contributions, bug reports, and suggestions are welcome. Please include:
 
 - Operating system and version.
 - Node.js version.
-- Daemon version.
-- Error messages.
-- Relevant logs with authentication tokens removed.
-- Reproduction steps.
-
-All contributions and use of the Software remain subject to the applicable proprietary license.
-
-## 📜 License & Copyright
-
-**AetherPanel Daemon is proprietary software developed and maintained by AetherPanel Labs.**
-
-Copyright © 2026 AetherPanel Labs. All Rights Reserved.
-
-This software is governed by the **AetherPanel Proprietary Software License** included in the repository's `LICENSE` file.
-
-Unless expressly authorized in writing or otherwise permitted by applicable law, unauthorized activities including the following are prohibited:
-
-- Source code modification.
-- Redistribution and republication.
-- Rebranding and misrepresentation.
-- Unauthorized commercial exploitation.
-- Unauthorized derivative works.
-- False ownership or authorship claims.
-
-Public availability of this repository does not grant automatic rights to modify, redistribute, sublicense, or commercially exploit the Software.
-
-See [`LICENSE`](LICENSE) for the complete licensing terms.
+- A concise description of the issue.
+- Relevant daemon logs with tokens and other secrets removed.
+- Reproduction steps where possible.
 
 ---
 
-## 👨‍💻 Developer
+## 📄 License
 
-**ZENSEIBABE**
-
-Creator & Maintainer of AetherPanel and AetherPanel Daemon.
-
-**Software:** AetherPanel Daemon  
-**Version:** `v1.0.0`  
-**Component:** Remote Minecraft Node Agent  
-**Copyright:** © 2026 AetherPanel Labs
+No license information was provided in the supplied daemon source. Add a `LICENSE` file and update this section before distributing the project publicly.
 
 ---
 
-<div align="center">
-
-### 🟠 AETHERPANEL DAEMON
-
-**Powering the Infrastructure Behind AetherPanel.**
-
-*One Panel. Multiple Nodes. Centralized Control.*
-
-**© 2026 AetherPanel Labs. All Rights Reserved.**
-
-</div>
+**AetherPanel Daemon v1.0.0**  
+Made by **AetherPanel** 🟠
